@@ -13,6 +13,7 @@ import type { ModelCost } from "@oh-my-pi/pi-catalog/types";
 import { $envpos, getConfigRootDir, getStatsDbPath, VERSION } from "@oh-my-pi/pi-utils";
 import { ChunkedInsert } from "./chunked-insert";
 import { classifyAgentType, type ParseSessionResult, readResetFork, type SessionParserState } from "./parser";
+import { ensureExternalActivitySchema, getExternalDailyActivity } from "./external-activity";
 import { ensureRollupSchema, getDailyActivityFromRollup } from "./rollup";
 import {
 	mergeRanges,
@@ -648,6 +649,7 @@ function initializeStatsDatabase(database: Database): void {
 	reparseModifiedSince(database, MODEL_USAGE_PURPOSE_BACKFILL_KEY, MODEL_USAGE_SINCE_MS);
 	reparseModifiedSince(database, TOOL_APPROVALS_BACKFILL_KEY, TOOL_APPROVALS_SINCE_MS);
 	ensureRollupSchema(database);
+	ensureExternalActivitySchema(database);
 }
 
 function hasBillableCost(cost: ModelCost): boolean {
@@ -1548,8 +1550,28 @@ export function readDailyActivity(days = 371): DailyActivityPoint[] | null {
 	}
 }
 
+/** omp's own days plus those imported from Claude Code and Codex, summed per day. */
 function dailyActivity(database: Database, days: number): DailyActivityPoint[] {
 	const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+	const points = messageDailyActivity(database, cutoff);
+	const external = getExternalDailyActivity(database, cutoff);
+	if (external.length === 0) return points;
+	const byDay = new Map(points.map(point => [point.day, point]));
+	for (const point of external) {
+		const own = byDay.get(point.day);
+		if (own)
+			byDay.set(point.day, {
+				day: point.day,
+				cost: own.cost + point.cost,
+				requests: own.requests + point.requests,
+				totalTokens: own.totalTokens + point.totalTokens,
+			});
+		else byDay.set(point.day, point);
+	}
+	return [...byDay.values()].sort((a, b) => (a.day < b.day ? -1 : 1));
+}
+
+function messageDailyActivity(database: Database, cutoff: number): DailyActivityPoint[] {
 	const rolled = getDailyActivityFromRollup(cutoff, database);
 	if (rolled) return rolled;
 	const stmt = database.query(`

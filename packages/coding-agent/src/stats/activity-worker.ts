@@ -9,6 +9,7 @@
 import { parentPort } from "node:worker_threads";
 import { syncAllSessions } from "@oh-my-pi/omp-stats/aggregator";
 import { getDailyActivity, readDailyActivity } from "@oh-my-pi/omp-stats/db";
+import { syncExternalActivity } from "@oh-my-pi/omp-stats/external-activity";
 import type { DailyActivityPoint } from "@oh-my-pi/omp-stats/shared-types";
 import { consumeWorkerInbox } from "@oh-my-pi/pi-utils/worker-host";
 import type { StatsActivityWorkerInbound, StatsActivityWorkerOutbound } from "./activity-protocol";
@@ -48,6 +49,17 @@ async function handleLoad(id: string): Promise<void> {
 		const cached = readStoredActivity();
 		if (cached) send({ type: "activity", id, points: cached });
 		await syncAllSessions();
+		// Claude Code / Codex usage is best-effort: omp's own heatmap still renders without it.
+		try {
+			await syncExternalActivity();
+		} catch (error) {
+			send({
+				type: "log",
+				level: "warn",
+				msg: "stats external activity import failed",
+				meta: { error: error instanceof Error ? error.message : String(error) },
+			});
+		}
 		send({ type: "activity", id, points: await getDailyActivity() });
 		send({ type: "done", id });
 	} catch (error) {

@@ -7,6 +7,10 @@
 ### Fixed
 
 - Fixed uneven trend chart alignment across tiles in the same row of the stats overview, including tiles without hints ([#22432](https://github.com/can1357/oh-my-pi/pull/22432) by [@sincerefly](https://github.com/sincerefly)).
+- Aligned the trend charts in each row of the stats overview, including tiles without a hint ([#22432](https://github.com/can1357/oh-my-pi/pull/22432) by [@sincerefly](https://github.com/sincerefly)).
+### Added
+
+- Added Claude Code and OpenAI Codex CLI usage to the `/usage` Activity heatmap, imported incrementally from their local session logs and priced at API-equivalent rates.
 
 ## [19.4.10] - 2026-12-09
 
