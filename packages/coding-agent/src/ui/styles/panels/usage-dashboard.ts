@@ -22,6 +22,7 @@ import {
 	amountText,
 	buildCalendar,
 	CARD_MAX_WINDOWS,
+	calendarRangeText,
 	cardStatus,
 	type LimitStatus,
 	type ProviderCard,
@@ -82,7 +83,9 @@ function cardLines(
 		if (resets.redeemableCount !== resets.bankedCount) text += ` · ${resets.redeemableCount} usable`;
 		if (resets.soonestExpiryMs !== undefined)
 			text += resets.soonestExpiryMs > 0 ? ` · expires ${formatDuration(resets.soonestExpiryMs)}` : " · expired";
-		lines.push(indented(resets.redeemableCount > 0 ? "success" : "warning", text));
+		// Wrap, not truncate: the expiry comes last and is what matters.
+		for (const line of wrap(text, content))
+			lines.push(`  ${theme.fg(resets.redeemableCount > 0 ? "success" : "warning", line)}`);
 		if (resets.redeemableCount === 0 && resets.unavailableReasons.length > 0) {
 			const reason = resets.unavailableReasons.join(" • ").replace(/[\r\n\t]+/g, " ");
 			lines.push(indented("dim", `unavailable: ${reason}`));
@@ -229,8 +232,8 @@ function calendarLines(theme: Theme, model: UsageDashboardModel, inner: number):
 	const points = model.activity;
 	if (!points) return [theme.fg("dim", "Loading usage history…")];
 	const labelWidth = 2;
-	const weeks = Math.max(4, Math.min(53, Math.floor((inner - labelWidth) / 2)));
-	const calendar = buildCalendar(points, weeks, model.now());
+	const calendar = buildCalendar(points, model.range, model.now(), Math.max(4, Math.floor((inner - labelWidth) / 2)));
+	const weeks = calendar.cells[0]!.length;
 	const ramp = heatRamp(theme);
 	const state = model.syncing
 		? theme.fg("dim", " · syncing…")
@@ -238,7 +241,7 @@ function calendarLines(theme: Theme, model: UsageDashboardModel, inner: number):
 			? theme.fg("dim", ` · ${model.staleNote()}`)
 			: "";
 	const lines = [
-		`${theme.style("strong", theme.fg("accent", "Activity"))} ${theme.fg("dim", `${activityTotals(calendar)} · last ${weeks} weeks`)}${state}`,
+		`${theme.style("strong", theme.fg("accent", "Activity"))} ${theme.fg("dim", `${activityTotals(calendar)} · ${calendarRangeText(calendar)}`)}${state}`,
 		"",
 	];
 	let months = " ".repeat(labelWidth);
@@ -286,6 +289,7 @@ defineRolePainter("col", "omp.usage.dashboard", (node, cx): Block => {
 	const hints = [
 		maxScroll > 0 && `${selectNavGlyphs()} scroll`,
 		model.options.refresh && "r refresh",
+		!detail && "t 7d/30d/1y",
 		detail ? `${keyGlyph("tab")} overview` : `${bindingGlyph("tui.select.confirm", "enter")} details`,
 		`${bindingGlyph("tui.select.cancel", "escape")} ${detail ? "back" : "close"}`,
 	]

@@ -2,7 +2,7 @@
 /**
  * `/usage`: a toolbar (Overview/Details tabs, report freshness, Refresh),
  * then the Overview — headline figures, one row per provider with quotas,
- * footnotes naming the rest, a year of daily activity — or Details, the
+ * footnotes naming the rest, daily activity over 7 days, 30 days or a year — or Details, the
  * per-provider limit tables; Close at the foot.
  *
  * The terminal draws its own boxed sheet from the same model
@@ -30,7 +30,9 @@ import "../../styles/panels/usage-dashboard";
 import { rowsRole } from "../sheet";
 import { ActionButton, segmentedVariant } from "./common";
 import {
+	ACTIVITY_RANGES,
 	type ActivityFigures,
+	type ActivityRange,
 	absoluteAmount,
 	activityErrorDetail,
 	activityFigures,
@@ -41,6 +43,7 @@ import {
 	buildCalendar,
 	CARD_MAX_WINDOWS,
 	type Calendar,
+	calendarRangeText,
 	COMPACT_COUNT,
 	cardStatus,
 	formatCost,
@@ -58,8 +61,7 @@ import {
 import { keyTitle } from "../../styles/panels/common";
 import { actionKeyId, cancelKbd } from "../../keys/hints";
 
-/** Weeks the native calendar covers (a year). */
-const CALENDAR_WEEKS = 53;
+const RANGE_LABELS: Readonly<Record<ActivityRange, string>> = { 7: "7d", 30: "30d", 365: "1y" };
 const CALENDAR_ROW_LABELS = ["M", "", "W", "", "F", "", ""];
 
 const STATUS_DOT: Readonly<Record<NonNullable<LimitStatus>, { token: string; label: string }>> = {
@@ -221,7 +223,7 @@ function Stats(props: {
 		return (
 			<row key="stats" role="omp.usage.stats" wrap>
 				{quota}
-				<StatTile id="year" label="Past year" value={dim("—")} sub={sub} />
+				<StatTile id="range" label="Activity" value={dim("—")} sub={sub} />
 				<StatTile id="month" label="Last 30 days" value={dim("—")} sub={sub} />
 				<StatTile id="busiest" label="Busiest day" value={dim("—")} sub={sub} />
 			</row>
@@ -249,8 +251,8 @@ function Stats(props: {
 		<row key="stats" role="omp.usage.stats" wrap>
 			{quota}
 			<StatTile
-				id="year"
-				label="Past year"
+				id="range"
+				label={`Activity, ${calendarRangeText(calendar)}`}
 				value={amount(calendar.totalCost, calendar.totalRequests)}
 				sub={dim(counted(calendar.totalRequests))}
 			/>
@@ -463,10 +465,18 @@ function Activity(props: {
 	if (model.syncing && model.activity) meta = <spinner style="dots" label={dim("Syncing")} />;
 	else if (model.syncError) meta = <text role="omp.usage.section.meta" spans={dim(model.staleNote())} />;
 	else if (calendar) {
-		const { start, today } = calendar;
-		const range = `${start.getDate()} ${MONTH_NAMES[start.getMonth()]} ${start.getFullYear()} – ${today.getDate()} ${MONTH_NAMES[today.getMonth()]} ${today.getFullYear()}`;
+		const { first, today } = calendar;
+		const range = `${first.getDate()} ${MONTH_NAMES[first.getMonth()]} ${first.getFullYear()} – ${today.getDate()} ${MONTH_NAMES[today.getMonth()]} ${today.getFullYear()}`;
 		meta = <text role="omp.usage.section.meta" spans={dim(range)} />;
 	}
+	const ranges = (
+		<tabs
+			key="range"
+			items={ACTIVITY_RANGES.map(days => ({ id: String(days), label: RANGE_LABELS[days] }))}
+			active={String(model.range)}
+			variant={segmentedVariant}
+		/>
+	);
 	let body: JSXNode;
 	if (model.activityError) {
 		const detail = activityErrorDetail(model.activityError);
@@ -485,10 +495,10 @@ function Activity(props: {
 	} else if (!model.activity || !calendar || !figures) {
 		body = <spinner key="loading" style="dots" label={[{ s: "muted", t: "Loading usage history…" }]} />;
 	} else {
-		const quiet = `No activity in the last ${CALENDAR_WEEKS} weeks`;
+		const quiet = `No activity in the ${calendarRangeText(calendar)}`;
 		const summary =
 			calendar.totalRequests > 0 || calendar.totalCost > 0
-				? `${activityTotals(calendar)} · last ${CALENDAR_WEEKS} weeks`
+				? `${activityTotals(calendar)} · ${calendarRangeText(calendar)}`
 				: quiet;
 		const streak = `${figures.activeDays} active day${figures.activeDays === 1 ? "" : "s"} · longest streak ${figures.longestStreak} day${figures.longestStreak === 1 ? "" : "s"}`;
 		body = [
@@ -506,7 +516,10 @@ function Activity(props: {
 	}
 	return (
 		<col key="activity" role="omp.usage.activity">
-			<SectionHead title="Activity">{meta}</SectionHead>
+			<SectionHead title="Activity">
+				{meta}
+				{ranges}
+			</SectionHead>
 			{body}
 		</col>
 	);
@@ -548,7 +561,7 @@ function Overview(props: { readonly model: UsageDashboardModel }): JSXNode {
 		);
 	}
 	const points = model.activity;
-	const calendar = points ? buildCalendar(points, CALENDAR_WEEKS, model.now()) : undefined;
+	const calendar = points ? buildCalendar(points, model.range, model.now()) : undefined;
 	const figures = points && calendar ? activityFigures(points, calendar) : undefined;
 	const sessionAiu = model.options.sessionAiu;
 	const sessionAiuSummary = sessionAiu ? (
@@ -785,6 +798,17 @@ function Details(props: { readonly model: UsageDashboardModel }): JSXNode {
 	return model.cards.map(card => <DetailReport model={model} card={card} />);
 }
 
+/** The view tabs (`tabs`) and the activity range tabs (`range`). */
+function selectTab(model: UsageDashboardModel, item: string, key: string): void {
+	const tabs = key.split("/").pop();
+	if (tabs === "tabs" && (item === "overview" || item === "detail")) {
+		if (item !== model.view) model.setView(item);
+	} else if (tabs === "range") {
+		const range = ACTIVITY_RANGES.find(days => String(days) === item);
+		if (range !== undefined && range !== model.range) model.setRange(range);
+	}
+}
+
 export function UsageDashboard(props: { readonly model: UsageDashboardModel }): JSXNode {
 	const { model } = props;
 	return () => {
@@ -801,14 +825,8 @@ export function UsageDashboard(props: { readonly model: UsageDashboardModel }): 
 						if (act === "refresh") void model.refresh();
 						else if (act === "close") model.close();
 					}}
-					onSelect={(item, event) => {
-						if (event.key.split("/").pop() === "tabs" && (item === "overview" || item === "detail"))
-							if (item !== model.view) model.setView(item);
-					}}
-					onActivate={(item, event) => {
-						if (event.key.split("/").pop() === "tabs" && (item === "overview" || item === "detail"))
-							if (item !== model.view) model.setView(item);
-					}}
+					onSelect={(item, event) => selectTab(model, item, event.key)}
+					onActivate={(item, event) => selectTab(model, item, event.key)}
 				>
 					<Head model={model} />
 					<col key={view} role="omp.usage.body" gap="lg">

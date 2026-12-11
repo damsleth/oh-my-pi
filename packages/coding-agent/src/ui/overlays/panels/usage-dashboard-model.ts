@@ -287,33 +287,53 @@ export function shortDate(date: Date): string {
 	return `${WEEKDAY_NAMES[date.getDay()]} ${date.getDate()} ${MONTH_NAMES[date.getMonth()]}`;
 }
 
+/** Activity ranges in days; `t` cycles through them. */
+export const ACTIVITY_RANGES = [7, 30, 365] as const;
+export type ActivityRange = (typeof ACTIVITY_RANGES)[number];
+
 /** Monday-first week columns ending with today's week. */
 export interface Calendar {
 	/** Month name on the first column of each month. */
 	readonly monthLabels: readonly (string | undefined)[];
-	/** 7 rows (Mon..Sun) × weeks; level 0..4, null for days after today. */
+	/** 7 rows (Mon..Sun) × weeks; level 0..4, null for days outside the range. */
 	readonly cells: readonly (readonly (number | null)[])[];
 	readonly totalCost: number;
 	readonly totalRequests: number;
 	/** Monday of the first column. */
 	readonly start: Date;
+	/** First day counted (on or after {@link start}). */
+	readonly first: Date;
 	readonly today: Date;
+	/** Days counted, {@link first} through {@link today}. */
+	readonly days: number;
 }
 
 /**
- * Lay out `weeks` week columns ending at today's. A day's level grows with
- * the square root of its share of the busiest day's cost (request counts when
- * nothing in range is priced).
+ * Lay out the last `days` days (through today) in week columns ending at
+ * today's, at most `maxWeeks` of them (fewer days when that cuts the range).
+ * A day's level grows with the square root of its share of the busiest day's
+ * cost (request counts when nothing in range is priced).
  */
-export function buildCalendar(points: readonly DailyActivityPoint[], weeks: number, nowMs: number): Calendar {
-	const byDay = new Map(points.map(point => [point.day, point]));
-	const priced = points.some(point => point.cost > 0);
-	const metric = (point: DailyActivityPoint) => (priced ? point.cost : point.requests);
+export function buildCalendar(
+	points: readonly DailyActivityPoint[],
+	days: number,
+	nowMs: number,
+	maxWeeks = Number.POSITIVE_INFINITY,
+): Calendar {
 	const today = startOfDay(nowMs);
-	const start = addDays(today, -((today.getDay() + 6) % 7) - (weeks - 1) * 7);
-	const first = localIso(start);
+	const monday = (date: Date) => addDays(date, -((date.getDay() + 6) % 7));
+	let first = addDays(today, 1 - days);
+	// Round: a DST switch makes a week a few minutes off 7×24h.
+	const span = Math.round((monday(today).getTime() - monday(first).getTime()) / (7 * 24 * 60 * 60 * 1000)) + 1;
+	const weeks = Math.max(1, Math.min(span, maxWeeks));
+	const start = addDays(monday(today), -(weeks - 1) * 7);
+	if (first < start) first = start;
+	const firstIso = localIso(first);
 	const last = localIso(today);
-	const inRange = points.filter(point => point.day >= first && point.day <= last);
+	const inRange = points.filter(point => point.day >= firstIso && point.day <= last);
+	const byDay = new Map(inRange.map(point => [point.day, point]));
+	const priced = inRange.some(point => point.cost > 0);
+	const metric = (point: DailyActivityPoint) => (priced ? point.cost : point.requests);
 	const max = Math.max(0, ...inRange.map(metric));
 	const level = (value: number) =>
 		value <= 0 || max <= 0 ? 0 : Math.min(4, Math.max(1, Math.ceil(Math.sqrt(value / max) * 4)));
@@ -321,12 +341,13 @@ export function buildCalendar(points: readonly DailyActivityPoint[], weeks: numb
 	const cells = Array.from({ length: 7 }, () => Array.from({ length: weeks }, (): number | null => null));
 	let month = -1;
 	for (let week = 0; week < weeks; week++) {
-		const monday = addDays(start, week * 7);
-		monthLabels.push(monday.getMonth() !== month ? MONTH_NAMES[monday.getMonth()] : undefined);
-		month = monday.getMonth();
+		const column = addDays(start, week * 7);
+		const shown = column < first ? first : column;
+		monthLabels.push(shown.getMonth() !== month ? MONTH_NAMES[shown.getMonth()] : undefined);
+		month = shown.getMonth();
 		for (let day = 0; day < 7; day++) {
-			const date = addDays(monday, day);
-			if (date > today) continue;
+			const date = addDays(column, day);
+			if (date < first || date > today) continue;
 			const point = byDay.get(localIso(date));
 			cells[day]![week] = level(point ? metric(point) : 0);
 		}
@@ -337,8 +358,15 @@ export function buildCalendar(points: readonly DailyActivityPoint[], weeks: numb
 		totalCost: inRange.reduce((sum, point) => sum + point.cost, 0),
 		totalRequests: inRange.reduce((sum, point) => sum + point.requests, 0),
 		start,
+		first,
 		today,
+		days: Math.round((today.getTime() - first.getTime()) / (24 * 60 * 60 * 1000)) + 1,
 	};
+}
+
+/** `last 7 days`, `last 30 days`, `last year`. */
+export function calendarRangeText(calendar: Calendar): string {
+	return calendar.days === 365 ? "last year" : `last ${calendar.days} days`;
 }
 
 export interface ActivityDay {
@@ -380,7 +408,7 @@ export function activityFigures(points: readonly DailyActivityPoint[], calendar:
 	let activeDays = 0;
 	let streak = 0;
 	let longestStreak = 0;
-	for (let date = calendar.start; date <= calendar.today; date = addDays(date, 1)) {
+	for (let date = calendar.first; date <= calendar.today; date = addDays(date, 1)) {
 		const point = byDay.get(localIso(date));
 		if (!point || (point.cost <= 0 && point.requests <= 0)) {
 			streak = 0;
@@ -491,6 +519,8 @@ export class UsageDashboardModel {
 	/** Why the sync after painted rows failed (they stay, marked stale). */
 	syncError: string | null = null;
 	syncing = true;
+	/** Days the activity calendar covers. */
+	range: ActivityRange = 30;
 	refreshing = false;
 	refreshError: string | null = null;
 	#detail: { width: number; lines: string[] } | null = null;
@@ -572,6 +602,16 @@ export class UsageDashboardModel {
 		this.touch();
 	}
 
+	setRange(range: ActivityRange): void {
+		this.range = range;
+		this.touch();
+	}
+
+	/** Next of {@link ACTIVITY_RANGES}, wrapping. */
+	cycleRange(): void {
+		this.setRange(ACTIVITY_RANGES[(ACTIVITY_RANGES.indexOf(this.range) + 1) % ACTIVITY_RANGES.length]!);
+	}
+
 	async refresh(): Promise<void> {
 		const refresh = this.options.refresh;
 		if (!refresh || this.refreshing || this.#closed) return;
@@ -619,6 +659,7 @@ export class UsageDashboardModel {
 		else if (key === "escape" || key === "q") this.back();
 		else if (key === "r") void this.refresh();
 		else if (key === "tab") this.setView(this.view === "overview" ? "detail" : "overview");
+		else if (key === "t" && this.view === "overview") this.cycleRange();
 		else if ((key === "enter" || key === "d") && this.view === "overview") this.setView("detail");
 		else return false;
 		return true;
